@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<style>body{margin:0}[hidden]{display:none!important}:root{padding-block:env(safe-area-inset-top,0px) env(safe-area-inset-bottom,0px)}</style>
+</head>
+<body>
+<title>HDU Attendance System</title>
+<meta name="claude:search" content="Staff attendance dashboard for a hemodialysis unit, with login and morning and evening sessions. Staff pick a date and tap Present or Absent; totals update. White and blue, built for phones.">
+<meta name="claude:viewport-fit-sides" content="cover">
+<style>
+/* one column on phones, card grid on wider screens; single light white/blue look by request */
+:root{--bg:#f2f6fc;--card:#fff;--ink:#0f2547;--mute:#566a89;--line:#d6e1f2;--blue:#1457c8;--navy:#0b3a86;--soft:#e8f0fd;--ok:#0f7a52;--no:#b3362b;color-scheme:light}
+*{box-sizing:border-box}
+body{background:var(--bg);color:var(--ink);font:16px/1.4 system-ui,-apple-system,sans-serif}
+.wrap{max-width:1040px;margin:0 auto;padding-left:max(16px,env(safe-area-inset-left,0px));padding-right:max(16px,env(safe-area-inset-right,0px))}
+header{background:var(--navy);color:#fff;margin-top:calc(-1 * env(safe-area-inset-top,0px));padding-top:calc(env(safe-area-inset-top,0px) + 18px);padding-bottom:18px}
+h1{font-size:21px;margin:0}
+#long{margin:4px 0 0;opacity:.85}
+main{padding-block:16px 32px;display:grid;gap:12px}
+label{font-size:13px;color:var(--mute);display:block;margin-bottom:4px}
+input{width:100%;min-width:0;min-height:46px;font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:10px;padding:8px 12px}
+button{font:inherit;font-weight:600;min-height:46px;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--blue);cursor:pointer}
+:focus-visible{outline:3px solid var(--blue);outline-offset:2px}
+.tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
+.tabs button[aria-pressed=true]{background:var(--blue);border-color:var(--blue);color:#fff}
+.stats{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.stat{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:10px;text-align:center}
+.stat b{display:block;font-size:30px;font-variant-numeric:tabular-nums}
+.stat span{font-size:13px;color:var(--mute)}
+#note{margin:0;font-size:14px;color:var(--mute)}
+#list{list-style:none;margin:0;padding:0;display:grid;gap:8px;grid-template-columns:repeat(auto-fill,minmax(min(100%,300px),1fr))}
+li{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+li strong{display:block}
+li small{color:var(--mute)}
+.act{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-top:10px}
+.p[aria-pressed=true]{background:var(--ok);border-color:var(--ok);color:#fff}
+.a[aria-pressed=true]{background:var(--no);border-color:var(--no);color:#fff}
+#login{padding-block:24px}
+#login form{max-width:380px;margin:0 auto;background:var(--card);border:1px solid var(--line);border-radius:12px;padding:18px;display:grid;gap:12px}
+#login h2{margin:0;font-size:19px}
+#login button{background:var(--blue);border-color:var(--blue);color:#fff}
+button:disabled{opacity:.55;cursor:default}
+li .by{display:block;margin-top:6px}li .by:empty{display:none}
+#msg{margin:0;font-size:14px;color:var(--no)}
+.top{display:flex;justify-content:space-between;align-items:center;gap:12px}
+#out{min-height:40px;padding:6px 14px;flex:none}
+#who{margin:4px 0 0;font-size:13px;opacity:.85;overflow-wrap:anywhere}
+</style>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js"></script>
+<script src="config.js"></script>
+<header><div class="wrap top"><div><h1>HDU Attendance System</h1><p id="long"></p><p id="who"></p></div><button id="out" type="button" hidden>Logout</button></div></header>
+<section class="wrap" id="login">
+<form id="form">
+<h2>Staff Login</h2>
+<div><label for="email">Email</label><input type="email" id="email" autocomplete="username" required></div>
+<div><label for="pw">Password</label><input type="password" id="pw" autocomplete="current-password" required></div>
+<p id="msg" role="alert"></p>
+<button id="go" type="submit">Login</button>
+</form>
+</section>
+<main class="wrap" id="app" hidden>
+<p id="note" role="status"></p>
+<div><label for="date">Attendance date</label><input type="date" id="date"></div>
+<div class="tabs" id="tabs"><button data-f="M">Morning</button><button data-f="E">Evening</button><button data-f="all">All</button></div>
+<div class="stats"><div class="stat"><b id="tot">0</b><span>Total patients</span></div><div class="stat"><b id="pre" style="color:var(--ok)">0</b><span>Present</span></div><div class="stat"><b id="abs" style="color:var(--no)">0</b><span>Absent</span></div></div>
+<div id="left" style="font-size:14px;color:var(--mute)"></div>
+<div><label for="q">Find a patient</label><input type="search" id="q" placeholder="Name or ID"></div>
+<ul id="list"></ul>
+</main>
+<script>
+const $=id=>document.getElementById(id);
+const today=()=>{const d=new Date();return new Date(d-d.getTimezoneOffset()*6e4).toISOString().slice(0,10)};
+let date=today(),auto=true,filter="M",sb=null,user=null;
+let patients=[],records=new Map(),rows=[],signature="",loaded=false,seq=0;
+const saving=new Set();
+const CODE={M:"MORNING",E:"EVENING"},LABEL={MORNING:"Morning",EVENING:"Evening"};
+const sessionOf=p=>String(p.treatment_session||"").toUpperCase();
+const keyOf=(pid,session)=>pid+"|"+String(session).toUpperCase();
+const say=t=>{$("note").textContent=t};
+const fail=t=>{$("msg").textContent=t};
+
+function el(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e}
+
+function buildList(){
+  rows=patients.map(p=>{
+    const li=el("li"),act=el("div","act"),bp=el("button","p"),ba=el("button","a"),by=el("small","by");
+    li.append(el("strong","",p.patient_name),el("small","",p.patient_code+" · "+(LABEL[sessionOf(p)]||"No session set")));
+    bp.type=ba.type="button";
+    bp.onclick=()=>mark(p,"PRESENT");ba.onclick=()=>mark(p,"ABSENT");
+    act.append(bp,ba);li.append(act,by);
+    return{p,li,bp,ba,by};
+  });
+  $("list").replaceChildren(...rows.map(r=>r.li));
+}
+
+function render(){
+  const q=$("q").value.trim().toLowerCase();
+  let total=0,present=0,absent=0;
+  for(const r of rows){
+    const s=sessionOf(r.p),key=keyOf(r.p.id,s),rec=records.get(key);
+    const inTab=filter==="all"||s===CODE[filter];
+    if(inTab){total++;if(rec&&rec.status==="PRESENT")present++;if(rec&&rec.status==="ABSENT")absent++}
+    r.li.hidden=!(inTab&&(r.p.patient_name+" "+r.p.patient_code).toLowerCase().includes(q));
+    const mine=!rec||rec.recorded_by===user.id;
+    const off=!loaded||!mine||!LABEL[s]||saving.has(date+"|"+key);
+    for(const [b,status,text] of [[r.bp,"PRESENT","Present"],[r.ba,"ABSENT","Absent"]]){
+      const on=loaded&&!!rec&&rec.status===status;
+      b.setAttribute("aria-pressed",on);b.textContent=on?"✓ "+text:text;b.disabled=off;
+    }
+    r.by.textContent=loaded&&!mine?"Recorded by another staff member":"";
+  }
+  $("tot").textContent=loaded?total:"–";
+  $("pre").textContent=loaded?present:"–";
+  $("abs").textContent=loaded?absent:"–";
+  $("left").textContent=loaded?"Not yet marked: "+(total-present-absent):"";
+  $("long").textContent=user?new Date(date+"T12:00").toLocaleDateString("en-GB",{weekday:"long",day:"numeric",month:"long",year:"numeric"}):"";
+  $("date").value=date;
+  for(const b of $("tabs").children)b.setAttribute("aria-pressed",b.dataset.f===filter);
+}
+
+/* Reads patients and the selected date's attendance. Only the newest request is applied. */
+async function load(message){
+  if(!user)return;
+  const mine=++seq,d=date;
+  try{
+    const [p,a]=await Promise.all([
+      sb.from("patients").select("id,patient_code,patient_name,is_active,treatment_session").eq("is_active",true).order("patient_code"),
+      sb.from("attendance").select("id,patient_id,treatment_date,session,status,recorded_by").eq("treatment_date",d)
+    ]);
+    if(mine!==seq)return;
+    if(p.error||a.error)throw p.error||a.error;
+    patients=p.data;
+    records=new Map(a.data.map(x=>[keyOf(x.patient_id,x.session),x]));
+    const next=JSON.stringify(patients);
+    if(next!==signature){signature=next;buildList()}
+    loaded=true;
+    say(message||(patients.length?"Connected to Supabase":"No active patients visible. Check the table and your account's access."));
+  }catch(e){
+    if(mine!==seq)return;
+    loaded=false;
+    say("Could not load data: "+(e.message||"check your connection"));
+  }
+  render();
+}
+
+async function mark(p,status){
+  const d=date,session=p.treatment_session,key=keyOf(p.id,session),busy=d+"|"+key;
+  const rec=records.get(key),uid=user.id;
+  if(!loaded||saving.has(busy))return;
+  if(rec&&(rec.recorded_by!==uid||rec.status===status))return;
+  saving.add(busy);say("Saving…");render();
+  let message;
+  try{
+    const table=sb.from("attendance");
+    const {data,error}=rec
+      ?await table.update({status}).eq("id",rec.id).select("id")
+      :await table.insert({patient_id:p.id,treatment_date:d,session,status}).select("id");
+    if(error)message=error.code==="23505"?"Already recorded by someone. The list has been refreshed.":"NOT saved: "+error.message;
+    else if(!data.length)message="NOT saved: you are not allowed to change this record.";
+    else message="Saved ✓ "+p.patient_code;
+  }catch(e){message="Could not confirm the save. Check the record before trying again."}
+  saving.delete(busy);
+  if(!user||user.id!==uid)return;
+  await load(message);
+}
+
+function reset(){loaded=false;records=new Map();say("Loading…");render()}
+function setDate(d){date=d;reset();load()}
+
+function openApp(u){
+  if(user&&user.id===u.id)return;
+  user=u;$("login").hidden=true;$("app").hidden=$("out").hidden=false;
+  $("who").textContent=u.email;fail("");$("pw").value="";
+  reset();load();
+}
+function closeApp(){
+  seq++;user=null;loaded=false;patients=[];records=new Map();rows=[];signature="";saving.clear();
+  date=today();auto=true;filter="M";$("q").value="";$("list").replaceChildren();say("");
+  $("who").textContent="";$("app").hidden=$("out").hidden=true;$("login").hidden=false;render();
+}
+
+$("date").onchange=e=>{const v=e.target.value||today();auto=v===today();setDate(v)};
+$("tabs").onclick=e=>{const f=e.target.dataset.f;if(f){filter=f;render()}};
+$("q").oninput=render;
+/* picks up other staff members' entries, and rolls over to the new day */
+const refresh=()=>{if(!user||document.hidden)return;if(auto&&date!==today())setDate(today());else if(!saving.size)load()};
+setInterval(refresh,30000);
+document.addEventListener("visibilitychange",refresh);
+
+const cfg=window.HDU_CONFIG||{},key=cfg.supabaseKey||"";
+if(!window.supabase)fail("Could not load the login library. Check your internet and reload.");
+else if(!cfg.supabaseUrl||!key)fail("Setup needed: add your Project URL and Publishable Key in config.js.");
+else if(!key.startsWith("sb_publishable_"))fail("Wrong key in config.js. Use only the Publishable Key (sb_publishable_...). If you put a secret key there, replace it in Supabase now.");
+else{
+  try{
+    sb=window.supabase.createClient(cfg.supabaseUrl,key,{auth:{persistSession:false}});
+    sb.auth.onAuthStateChange((ev,session)=>{setTimeout(()=>session?openApp(session.user):closeApp(),0)});
+  }catch(e){sb=null;fail("Check the Project URL in config.js.")}
+}
+$("go").disabled=!sb;
+$("form").onsubmit=async e=>{
+  e.preventDefault();
+  if(!sb)return;
+  $("go").disabled=true;fail("");
+  try{
+    const {error}=await sb.auth.signInWithPassword({email:$("email").value.trim(),password:$("pw").value});
+    if(error)fail(error.code==="invalid_credentials"?"Wrong email or password.":"Login failed: "+error.message);
+  }catch(err){fail("Login failed. Check your connection.")}
+  $("go").disabled=false;
+};
+$("out").onclick=async()=>{await sb.auth.signOut({scope:"local"});closeApp()};
+render();
+</script>
+</body>
+</html>
